@@ -44,10 +44,8 @@ Adding a sensor means adding one entry to `sensors.js`. Nothing else changes.
 
 ## Bluetooth
 
-[`docs/bluetooth-protocol.md`](https://github.com/dog-health-tracker/sensor-discovery-hardware/blob/main/docs/bluetooth-protocol.md)
-in the hardware repository is the source of truth for the service, the
-characteristics, the packet format and the per-sensor settings. `js/sensors.js`
-is that spec as data, one entry per sensor.
+`js/sensors.js` holds the Bluetooth service, the characteristics, the packet
+format and the per-sensor settings as data, one entry per sensor.
 
 ## Data rate and loss
 
