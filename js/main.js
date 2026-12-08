@@ -1,5 +1,19 @@
-import { batteryLevelStatusUuid, batteryLevelUuid, firmwareRevisionUuid, sensors } from "./sensors.js";
-import { connect, disconnect, isConnected, readValue, subscribe } from "./bluetooth.js";
+import {
+    batteryLevelStatusUuid,
+    batteryLevelUuid,
+    firmwareRevisionUuid,
+    sensors,
+    utcUuid,
+} from "./sensors.js";
+import {
+    connect,
+    disconnect,
+    hasCharacteristic,
+    isConnected,
+    readValue,
+    subscribe,
+    writeValue,
+} from "./bluetooth.js";
 import {
     availableUpdate,
     fetchFirmwareImage,
@@ -209,6 +223,13 @@ connectButton.addEventListener("click", async () => {
         linkStatus.textContent = `Connected to ${name}`;
         linkStatus.classList.add("connected");
         recordButton.disabled = false;
+
+        if (hasCharacteristic(utcUuid)) {
+            const utc = new DataView(new ArrayBuffer(4));
+
+            utc.setUint32(0, Math.floor(Date.now() / 1000), true);
+            await writeValue(utcUuid, utc);
+        }
 
         const firmwareRevision = await readValue(firmwareRevisionUuid);
 

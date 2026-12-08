@@ -1,6 +1,7 @@
 export const deviceNamePrefix = "Sensor Disc";
 
 export const sensorServiceUuid = "5e550000-1487-4453-8e57-6325943ddeba";
+export const utcUuid = "5e550001-1487-4453-8e57-6325943ddeba";
 export const batteryServiceUuid = 0x180f;
 export const batteryLevelUuid = 0x2a19;
 export const batteryLevelStatusUuid = 0x2bed;
