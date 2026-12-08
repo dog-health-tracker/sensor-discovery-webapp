@@ -52,7 +52,7 @@ function labelledControl(text, select) {
 
 export function createSensorCard(
     sensor,
-    { recorder, sessionSeconds, showMessage, requestRedraw }
+    { recorder, sessionSeconds, showStatus, requestRedraw }
 ) {
     const config = defaultConfig(sensor);
     const appliedConfig = defaultConfig(sensor);
@@ -280,8 +280,9 @@ export function createSensorCard(
 
     function receiveConfig(view) {
         if (view.byteLength !== configBytes) {
-            showMessage(
-                `${sensor.name}: received a ${view.byteLength}-byte config, expected ${configBytes}.`
+            showStatus(
+                `${sensor.name}: received a ${view.byteLength}-byte config, expected ${configBytes}.`,
+                true
             );
 
             return;
@@ -413,7 +414,7 @@ export function createSensorCard(
         }
 
         writeConfig(Uint8Array.from(config)).catch(error => {
-            showMessage(`${sensor.name}: ${error.message}`);
+            showStatus(`${sensor.name}: ${error.message}`, true);
         });
     }
 
@@ -464,7 +465,7 @@ export function createSensorCard(
 
                 return config[0] === 1;
             } catch (error) {
-                showMessage(`${sensor.name}: ${error.message}`);
+                showStatus(`${sensor.name}: ${error.message}`, true);
 
                 return false;
             }
@@ -481,7 +482,7 @@ export function createSensorCard(
             try {
                 await writeConfig(stoppedConfig);
             } catch (error) {
-                showMessage(`${sensor.name}: ${error.message}`);
+                showStatus(`${sensor.name}: ${error.message}`, true);
             }
         },
 

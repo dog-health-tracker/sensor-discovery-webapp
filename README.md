@@ -25,6 +25,8 @@ served over http, because ES modules do not load from `file://`.
 1. Press **Connect** and pick the device from the browser's chooser.
 
 Chart.js loads from jsDelivr, pinned to an exact version in `sensor-card.js`.
+`js/vendor/cbor-x` holds cbor-x 1.6.9's `encode.js` and `decode.js`, copied
+unchanged from the npm package.
 There is no build step and nothing to install.
 
 ## Files
@@ -32,12 +34,15 @@ There is no build step and nothing to install.
 ```sh
 ├── index.html      # the whole page
 ├── style.css       # the whole stylesheet
+├── firmware        # the latest firmware release, written by the firmware's make release
 └── js
-    ├── main.js         # composition root: connect, battery, record, redraw loop
+    ├── main.js         # composition root: connect, battery, firmware update, record, redraw loop
     ├── sensors.js      # the Bluetooth spec, as data
     ├── bluetooth.js    # Web Bluetooth transport
+    ├── firmware-update.js  # release check and firmware update over SMP
     ├── sensor-card.js  # one sensor: DOM, chart, packet decode, config writes
-    └── recorder.js     # CSV capture and download
+    ├── recorder.js     # CSV capture and download
+    └── vendor/cbor-x   # CBOR encoder and decoder for firmware update messages
 ```
 
 Adding a sensor means adding one entry to `sensors.js`. Nothing else changes.

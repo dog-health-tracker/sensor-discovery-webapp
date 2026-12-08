@@ -4,6 +4,11 @@ export const sensorServiceUuid = "5e550000-1487-4453-8e57-6325943ddeba";
 export const batteryServiceUuid = 0x180f;
 export const batteryLevelUuid = 0x2a19;
 export const batteryLevelStatusUuid = 0x2bed;
+export const deviceInformationServiceUuid = 0x180a;
+export const firmwareRevisionUuid = 0x2a26;
+export const firmwareUpdateServiceUuid = "8d53dc1d-1db7-4cd3-868b-8a527460aa84";
+export const firmwareUpdateUuid = "da2e7828-fbce-4e01-ae9e-261174997c48";
+export const firmwareLoaderName = "Sensor Disc DFU";
 
 export const packetHeaderBytes = 12;
 export const packetDroppedOffset = 8;

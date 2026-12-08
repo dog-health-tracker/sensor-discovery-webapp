@@ -1,19 +1,25 @@
-import { batteryLevelStatusUuid, batteryLevelUuid, sensors } from "./sensors.js";
+import { batteryLevelStatusUuid, batteryLevelUuid, firmwareRevisionUuid, sensors } from "./sensors.js";
 import { connect, disconnect, isConnected, readValue, subscribe } from "./bluetooth.js";
+import {
+    availableUpdate,
+    fetchFirmwareImage,
+    installFirmware,
+    restartIntoFirmwareLoader,
+} from "./firmware-update.js";
 import { createRecorder } from "./recorder.js";
 import { createSensorCard } from "./sensor-card.js";
 
 const connectButton = document.getElementById("connect");
 const linkStatus = document.getElementById("link-status");
+const firmware = document.getElementById("firmware");
 const battery = document.getElementById("battery");
 const batteryFill = document.getElementById("battery-fill");
 const batteryPercent = document.getElementById("battery-percent");
 const batteryStatus = document.getElementById("battery-status");
 const recordButton = document.getElementById("record");
-const recordStatus = document.getElementById("record-status");
+const statusLine = document.getElementById("status");
 const linkRate = document.getElementById("link-rate");
 const windowSelect = document.getElementById("window");
-const message = document.getElementById("message");
 const sensorList = document.getElementById("sensors");
 
 const recorder = createRecorder();
@@ -24,6 +30,9 @@ if ([...windowSelect.options].some(option => option.value === savedWindow)) {
 }
 
 let timeOrigin = null;
+let updateAvailable = false;
+let updateImage = null;
+let reconnectAfterUpdate = false;
 
 function sessionSeconds(microseconds) {
     if (timeOrigin === null) {
@@ -33,8 +42,9 @@ function sessionSeconds(microseconds) {
     return (microseconds - timeOrigin) / 1e6;
 }
 
-function showMessage(text) {
-    message.textContent = text;
+function showStatus(text, isError) {
+    statusLine.textContent = text;
+    statusLine.classList.toggle("error", isError);
 }
 
 let redrawScheduled = false;
@@ -55,7 +65,7 @@ function requestRedraw() {
 }
 
 const cards = sensors.map(sensor =>
-    createSensorCard(sensor, { recorder, sessionSeconds, showMessage, requestRedraw })
+    createSensorCard(sensor, { recorder, sessionSeconds, showStatus, requestRedraw })
 );
 
 sensorList.append(...cards.map(card => card.element));
@@ -78,7 +88,7 @@ function showBattery(view) {
     battery.hidden = false;
     batteryFill.style.width = `${Math.min(100, percent)}%`;
     batteryFill.parentElement.classList.toggle("low", percent < 20);
-    batteryPercent.textContent = `${percent} %`;
+    batteryPercent.textContent = `${percent}%`;
 }
 
 function showBatteryStatus(view) {
@@ -91,6 +101,7 @@ function showBatteryStatus(view) {
         ? "charging"
         : wiredPower === 1 && chargeState === 3 && faults === 0 ? "charged" : "";
     batteryStatus.hidden = batteryStatus.textContent === "";
+    battery.classList.toggle("charging", chargeState === 1);
 }
 
 function showDisconnected() {
@@ -98,9 +109,11 @@ function showDisconnected() {
 
     linkStatus.textContent = "Not connected";
     linkStatus.classList.remove("connected");
-    connectButton.textContent = "Connect";
-    connectButton.disabled = false;
+    firmware.hidden = true;
+    updateAvailable = false;
+    showDeviceButton();
     battery.hidden = true;
+    battery.classList.remove("charging");
     batteryStatus.textContent = "";
     batteryStatus.hidden = true;
     recordButton.disabled = true;
@@ -110,11 +123,74 @@ function showDisconnected() {
     }
 
     if (downloaded) {
-        showMessage("Disconnected while recording. The CSV file was downloaded.");
+        showStatus("Disconnected while recording. The CSV file was downloaded.", false);
     }
 }
 
+function showDeviceButton() {
+    connectButton.disabled = false;
+    connectButton.classList.toggle(
+        "attention",
+        updateImage !== null || (isConnected() ? updateAvailable : reconnectAfterUpdate)
+    );
+
+    if (updateImage !== null) {
+        connectButton.textContent = "Install update on Sensor Disc DFU";
+
+        return;
+    }
+
+    if (!isConnected()) {
+        connectButton.textContent = reconnectAfterUpdate ? "Reconnect" : "Connect";
+
+        return;
+    }
+
+    connectButton.textContent = updateAvailable ? "Update firmware" : "Disconnect";
+}
+
 connectButton.addEventListener("click", async () => {
+    showRecordStatus();
+    connectButton.disabled = true;
+    connectButton.classList.remove("attention");
+
+    if (updateImage !== null) {
+        try {
+            await installFirmware(updateImage, percent => {
+                connectButton.textContent = `Installing ${percent}%`;
+            });
+
+            updateImage = null;
+            reconnectAfterUpdate = true;
+            showStatus("Firmware updated", false);
+        } catch (error) {
+            if (error.name !== "NotFoundError") {
+                showStatus(error.message, true);
+            }
+        }
+
+        showDeviceButton();
+
+        return;
+    }
+
+    if (isConnected() && updateAvailable) {
+        connectButton.textContent = "Restarting";
+
+        try {
+            const image = await fetchFirmwareImage();
+
+            await restartIntoFirmwareLoader();
+            updateImage = image;
+        } catch (error) {
+            showStatus(error.message, true);
+        }
+
+        showDeviceButton();
+
+        return;
+    }
+
     if (isConnected()) {
         await disconnect();
         showDisconnected();
@@ -122,8 +198,6 @@ connectButton.addEventListener("click", async () => {
         return;
     }
 
-    showMessage("");
-    connectButton.disabled = true;
     connectButton.textContent = "Connecting";
 
     try {
@@ -131,11 +205,29 @@ connectButton.addEventListener("click", async () => {
 
         const name = await connect(showDisconnected);
 
+        reconnectAfterUpdate = false;
         linkStatus.textContent = `Connected to ${name}`;
         linkStatus.classList.add("connected");
-        connectButton.textContent = "Disconnect";
-        connectButton.disabled = false;
         recordButton.disabled = false;
+
+        const firmwareRevision = await readValue(firmwareRevisionUuid);
+
+        if (firmwareRevision) {
+            const version = new TextDecoder().decode(firmwareRevision);
+
+            firmware.textContent = `Firmware ${version}`;
+            firmware.hidden = false;
+
+            const update = await availableUpdate(version).catch(() => undefined);
+
+            if (update === null) {
+                firmware.textContent = `Firmware ${version}, up to date`;
+            }
+
+            updateAvailable = Boolean(update);
+        }
+
+        showDeviceButton();
 
         const level = await readValue(batteryLevelUuid);
 
@@ -160,7 +252,7 @@ connectButton.addEventListener("click", async () => {
         showDisconnected();
 
         if (error.name !== "NotFoundError") {
-            showMessage(error.message);
+            showStatus(error.message, true);
         }
     }
 });
@@ -174,8 +266,7 @@ function finishRecording() {
     recorder.download();
     recordButton.textContent = "Start recording";
     recordButton.classList.remove("active");
-    recordStatus.classList.remove("recording");
-    refreshRecordStatus();
+    showRecordStatus();
 
     return true;
 }
@@ -191,18 +282,16 @@ recordButton.addEventListener("click", async () => {
     }
 
     if (!cards.some(card => card.canRecord())) {
-        showMessage("Enable at least one sensor available on this device.");
+        showStatus("No enabled sensor is available on this device", true);
 
         return;
     }
 
-    showMessage("");
     recorder.start();
     recordButton.textContent = "Stop and download";
     recordButton.classList.add("active");
-    recordStatus.classList.add("recording");
     recordButton.disabled = true;
-    refreshRecordStatus();
+    showRecordStatus();
 
     await Promise.all(cards.map(card => card.startRecording()));
     recordButton.disabled = !isConnected();
@@ -262,19 +351,22 @@ function refreshLinkRate() {
     linkRate.classList.toggle("lost", lost > 0);
 }
 
-function refreshRecordStatus() {
+function showRecordStatus() {
     const rows = recorder.rowCount().toLocaleString();
 
     if (recorder.isRecording()) {
-        recordStatus.textContent = `Recording ${formatDuration(recorder.elapsedSeconds())} · ${rows} rows`;
+        showStatus(`Recording ${formatDuration(recorder.elapsedSeconds())} · ${rows} rows`, false);
 
         return;
     }
 
-    recordStatus.textContent = rows === "0" ? "Not recording" : `Saved ${rows} rows`;
+    showStatus(rows === "0" ? "Not recording" : `Saved ${rows} rows`, false);
 }
 
 window.setInterval(() => {
-    refreshRecordStatus();
+    if (recorder.isRecording()) {
+        showRecordStatus();
+    }
+
     refreshLinkRate();
 }, 1000);

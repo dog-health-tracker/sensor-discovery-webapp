@@ -1,4 +1,12 @@
-import { deviceNamePrefix, sensorServiceUuid, batteryServiceUuid } from "./sensors.js";
+import {
+    batteryServiceUuid,
+    deviceInformationServiceUuid,
+    deviceNamePrefix,
+    firmwareLoaderName,
+    firmwareUpdateServiceUuid,
+    firmwareUpdateUuid,
+    sensorServiceUuid,
+} from "./sensors.js";
 
 let device = null;
 let characteristics = new Map();
@@ -41,7 +49,12 @@ export async function connect(onDisconnect) {
 
     device = await navigator.bluetooth.requestDevice({
         filters: [{ namePrefix: deviceNamePrefix }],
-        optionalServices: [sensorServiceUuid, batteryServiceUuid],
+        optionalServices: [
+            sensorServiceUuid,
+            batteryServiceUuid,
+            deviceInformationServiceUuid,
+            firmwareUpdateServiceUuid,
+        ],
     });
 
     const server = await device.gatt.connect();
@@ -53,7 +66,12 @@ export async function connect(onDisconnect) {
 
     characteristics = new Map();
 
-    for (const serviceUuid of [sensorServiceUuid, batteryServiceUuid]) {
+    for (const serviceUuid of [
+        sensorServiceUuid,
+        batteryServiceUuid,
+        deviceInformationServiceUuid,
+        firmwareUpdateServiceUuid,
+    ]) {
         const service = await server.getPrimaryService(serviceUuid).catch(() => null);
 
         if (!service) {
@@ -118,4 +136,26 @@ export function writeValue(uuid, bytes) {
     }
 
     return queueGattOperation(() => characteristic.writeValueWithResponse(bytes));
+}
+
+export function writeValueWithoutResponse(uuid, bytes) {
+    const characteristic = characteristics.get(canonicalUuid(uuid));
+
+    if (!characteristic) {
+        return Promise.reject(new Error(`Characteristic ${uuid} is not on this device.`));
+    }
+
+    return queueGattOperation(() => characteristic.writeValueWithoutResponse(bytes));
+}
+
+export async function connectFirmwareLoader() {
+    const loader = await navigator.bluetooth.requestDevice({
+        filters: [{ name: firmwareLoaderName }],
+        optionalServices: [firmwareUpdateServiceUuid],
+    });
+
+    const server = await loader.gatt.connect();
+    const service = await server.getPrimaryService(firmwareUpdateServiceUuid);
+
+    return service.getCharacteristic(firmwareUpdateUuid);
 }
