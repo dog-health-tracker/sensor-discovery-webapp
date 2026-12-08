@@ -12,8 +12,8 @@ import {
     controlLabel,
     controlValue,
     defaultConfig,
-    packetDroppedOffset,
     packetHeaderBytes,
+    unpackPacket,
 } from "./sensors.js";
 
 import { hasCharacteristic, readValue, subscribe, writeValue } from "./bluetooth.js";
@@ -309,36 +309,26 @@ export function createSensorCard(
     }
 
     function receivePacket(view) {
-        const channelCount = sensor.channels.length;
-        const sampleBytes = channelCount * 4;
-        const sampleCount = Math.floor((view.byteLength - packetHeaderBytes) / sampleBytes);
+        const packet = unpackPacket(sensor, view, appliedConfig, packetEndMicroseconds);
 
-        if (sampleCount < 1) {
+        if (!packet) {
             return;
         }
 
-        const startMicroseconds =
-            view.getUint32(0, true) + view.getUint32(4, true) * 4294967296;
-
-        const rate = sensor.rates[appliedConfig[1]] ?? sensor.rates[0];
-        const intervalMicroseconds = 1e6 / rate;
+        const channelCount = sensor.channels.length;
         const values = new Array(channelCount);
 
-        const reportedDropped = view.getUint32(packetDroppedOffset, true);
-        const gapMicroseconds =
-            packetEndMicroseconds === null ? 0 : startMicroseconds - packetEndMicroseconds;
-        const gapSamples = Math.max(0, Math.round(gapMicroseconds / intervalMicroseconds));
-        const totalLost = Math.max(reportedDropped, gapSamples);
-
-        lostSamples += totalLost;
-        receivedSamples += sampleCount;
+        lostSamples += packet.totalLost;
+        receivedSamples += packet.sampleCount;
         receivedBytes += view.byteLength;
-        rateSamples += sampleCount;
-        packetEndMicroseconds = startMicroseconds + sampleCount * intervalMicroseconds;
+        rateSamples += packet.sampleCount;
+        packetEndMicroseconds = packet.endMicroseconds;
 
-        for (let sample = 0; sample < sampleCount; sample++) {
-            const time = sessionSeconds(startMicroseconds + sample * intervalMicroseconds);
-            let offset = packetHeaderBytes + sample * sampleBytes;
+        for (let sample = 0; sample < packet.sampleCount; sample++) {
+            const time = sessionSeconds(
+                packet.startMicroseconds + sample * packet.intervalMicroseconds
+            );
+            let offset = packetHeaderBytes + sample * channelCount * 4;
 
             for (let channel = 0; channel < channelCount; channel++) {
                 const value = view.getFloat32(offset, true);
@@ -355,7 +345,9 @@ export function createSensorCard(
                 time,
                 values,
                 appliedConfig,
-                sample === 0 ? { deviceDropped: reportedDropped, totalLost } : null
+                sample === 0
+                    ? { deviceDropped: packet.reportedDropped, totalLost: packet.totalLost }
+                    : null
             );
             latestTime = time;
         }

@@ -2,6 +2,9 @@ export const deviceNamePrefix = "Sensor Disc";
 
 export const sensorServiceUuid = "5e550000-1487-4453-8e57-6325943ddeba";
 export const utcUuid = "5e550001-1487-4453-8e57-6325943ddeba";
+export const flashRecordingUuid = "5e550002-1487-4453-8e57-6325943ddeba";
+export const flashDownloadUuid = "5e550003-1487-4453-8e57-6325943ddeba";
+export const flashStates = { idle: 0, erasing: 1, recording: 2, downloading: 3 };
 export const batteryServiceUuid = 0x180f;
 export const batteryLevelUuid = 0x2a19;
 export const batteryLevelStatusUuid = 0x2bed;
@@ -304,6 +307,34 @@ export function controlIndex(control, value) {
 
 export function controlLabel(option) {
     return typeof option === "string" ? option : option.label;
+}
+
+// Returns null for a packet too short to hold a sample.
+export function unpackPacket(sensor, view, config, previousEndMicroseconds) {
+    const sampleCount = Math.floor(
+        (view.byteLength - packetHeaderBytes) / (sensor.channels.length * 4)
+    );
+
+    if (sampleCount < 1) {
+        return null;
+    }
+
+    const startMicroseconds = view.getUint32(0, true) + view.getUint32(4, true) * 4294967296;
+    const rate = sensor.rates[config[1]] ?? sensor.rates[0];
+    const intervalMicroseconds = 1e6 / rate;
+    const reportedDropped = view.getUint32(packetDroppedOffset, true);
+    const gapMicroseconds =
+        previousEndMicroseconds === null ? 0 : startMicroseconds - previousEndMicroseconds;
+    const gapSamples = Math.max(0, Math.round(gapMicroseconds / intervalMicroseconds));
+
+    return {
+        sampleCount,
+        startMicroseconds,
+        intervalMicroseconds,
+        reportedDropped,
+        totalLost: Math.max(reportedDropped, gapSamples),
+        endMicroseconds: startMicroseconds + sampleCount * intervalMicroseconds,
+    };
 }
 
 export function controlCsvValue(control, value) {

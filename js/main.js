@@ -2,6 +2,9 @@ import {
     batteryLevelStatusUuid,
     batteryLevelUuid,
     firmwareRevisionUuid,
+    flashDownloadUuid,
+    flashRecordingUuid,
+    flashStates,
     sensors,
     utcUuid,
 } from "./sensors.js";
@@ -20,7 +23,7 @@ import {
     installFirmware,
     restartIntoFirmwareLoader,
 } from "./firmware-update.js";
-import { createRecorder } from "./recorder.js";
+import { createFlashRecording, createRecorder } from "./recorder.js";
 import { createSensorCard } from "./sensor-card.js";
 
 const connectButton = document.getElementById("connect");
@@ -31,6 +34,8 @@ const batteryFill = document.getElementById("battery-fill");
 const batteryPercent = document.getElementById("battery-percent");
 const batteryStatus = document.getElementById("battery-status");
 const recordButton = document.getElementById("record");
+const flashRecordButton = document.getElementById("flash-record");
+const flashDownloadButton = document.getElementById("flash-download");
 const statusLine = document.getElementById("status");
 const linkRate = document.getElementById("link-rate");
 const windowSelect = document.getElementById("window");
@@ -47,6 +52,11 @@ let timeOrigin = null;
 let updateAvailable = false;
 let updateImage = null;
 let reconnectAfterUpdate = false;
+
+// null when the device has no flash
+let flashState = null;
+let flashDownload = [];
+let flashDownloadBytes = 0;
 
 function sessionSeconds(microseconds) {
     if (timeOrigin === null) {
@@ -118,8 +128,82 @@ function showBatteryStatus(view) {
     battery.classList.toggle("charging", chargeState === 1);
 }
 
+function refreshFlashButtons() {
+    const flashRecording =
+        flashState === flashStates.erasing || flashState === flashStates.recording;
+
+    recordButton.disabled = !isConnected() || flashRecording || flashState === flashStates.downloading;
+    flashRecordButton.disabled =
+        flashState === null || recorder.isRecording() || flashState === flashStates.downloading;
+    flashRecordButton.textContent = flashRecording ? "Stop recording to flash" : "Record to flash";
+    flashRecordButton.classList.toggle("active", flashRecording);
+    flashDownloadButton.disabled = flashState !== flashStates.idle || recorder.isRecording();
+}
+
+function finishFlashDownload() {
+    const bytes = new Uint8Array(flashDownloadBytes);
+    let offset = 0;
+
+    for (const chunk of flashDownload) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+
+    flashDownload = [];
+    flashDownloadBytes = 0;
+
+    try {
+        const recording = createFlashRecording(bytes);
+        const rows = recording.recorder.rowCount().toLocaleString();
+
+        recording.recorder.download();
+
+        if (recording.deviceName === null) {
+            showStatus("The flash holds no recording. Saved an empty file.", false);
+
+            return;
+        }
+
+        showStatus(
+            `Saved ${rows} rows recorded on ${recording.deviceName} with firmware ` +
+                `${recording.firmwareVersion}, started ${new Date(recording.startedAt).toLocaleString()}`,
+            false
+        );
+    } catch (error) {
+        showStatus(error.message, true);
+    }
+}
+
+function showFlashState(view) {
+    const previous = flashState;
+
+    flashState = view.getUint8(0);
+    refreshFlashButtons();
+
+    if (flashState === flashStates.erasing) {
+        showStatus("Erasing flash", false);
+    } else if (flashState === flashStates.recording) {
+        showStatus("Recording to flash", false);
+    } else if (previous === flashStates.downloading) {
+        finishFlashDownload();
+    } else if (previous === flashStates.erasing || previous === flashStates.recording) {
+        showStatus("Stopped recording to flash", false);
+    }
+}
+
+function receiveFlashDownload(view) {
+    if (flashState !== flashStates.downloading) {
+        return;
+    }
+
+    flashDownload.push(new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)));
+    flashDownloadBytes += view.byteLength;
+    showStatus(`Downloading from flash, ${Math.round(flashDownloadBytes / 1024).toLocaleString()} kB`, false);
+}
+
 function showDisconnected() {
     const downloaded = finishRecording();
+    const flashDownloading = flashState === flashStates.downloading;
 
     linkStatus.textContent = "Not connected";
     linkStatus.classList.remove("connected");
@@ -130,7 +214,10 @@ function showDisconnected() {
     battery.classList.remove("charging");
     batteryStatus.textContent = "";
     batteryStatus.hidden = true;
-    recordButton.disabled = true;
+    flashState = null;
+    flashDownload = [];
+    flashDownloadBytes = 0;
+    refreshFlashButtons();
 
     for (const card of cards) {
         card.detach();
@@ -138,6 +225,10 @@ function showDisconnected() {
 
     if (downloaded) {
         showStatus("Disconnected while recording. The CSV file was downloaded.", false);
+    }
+
+    if (flashDownloading) {
+        showStatus("Disconnected while downloading from flash. Download again.", true);
     }
 }
 
@@ -222,7 +313,7 @@ connectButton.addEventListener("click", async () => {
         reconnectAfterUpdate = false;
         linkStatus.textContent = `Connected to ${name}`;
         linkStatus.classList.add("connected");
-        recordButton.disabled = false;
+        refreshFlashButtons();
 
         if (hasCharacteristic(utcUuid)) {
             const utc = new DataView(new ArrayBuffer(4));
@@ -269,6 +360,12 @@ connectButton.addEventListener("click", async () => {
         for (const card of cards) {
             await card.attach();
         }
+
+        if (hasCharacteristic(flashRecordingUuid)) {
+            await subscribe(flashDownloadUuid, receiveFlashDownload);
+            await subscribe(flashRecordingUuid, showFlashState);
+            showFlashState(await readValue(flashRecordingUuid));
+        }
     } catch (error) {
         showDisconnected();
 
@@ -288,6 +385,7 @@ function finishRecording() {
     recordButton.textContent = "Start recording";
     recordButton.classList.remove("active");
     showRecordStatus();
+    refreshFlashButtons();
 
     return true;
 }
@@ -297,7 +395,7 @@ recordButton.addEventListener("click", async () => {
         finishRecording();
         recordButton.disabled = true;
         await Promise.all(cards.map(card => card.stopRecording()));
-        recordButton.disabled = !isConnected();
+        refreshFlashButtons();
 
         return;
     }
@@ -311,11 +409,51 @@ recordButton.addEventListener("click", async () => {
     recorder.start();
     recordButton.textContent = "Stop and download";
     recordButton.classList.add("active");
+    refreshFlashButtons();
     recordButton.disabled = true;
     showRecordStatus();
 
     await Promise.all(cards.map(card => card.startRecording()));
-    recordButton.disabled = !isConnected();
+    refreshFlashButtons();
+});
+
+// The device stops every sensor when a recording to flash stops.
+flashRecordButton.addEventListener("click", async () => {
+    flashRecordButton.disabled = true;
+
+    try {
+        if (flashState === flashStates.erasing || flashState === flashStates.recording) {
+            await writeValue(flashRecordingUuid, Uint8Array.of(flashStates.idle));
+
+            return;
+        }
+
+        if (!cards.some(card => card.canRecord())) {
+            showStatus("No enabled sensor is available on this device", true);
+            refreshFlashButtons();
+
+            return;
+        }
+
+        await Promise.all(cards.map(card => card.startRecording()));
+        await writeValue(flashRecordingUuid, Uint8Array.of(flashStates.erasing));
+    } catch (error) {
+        showStatus(error.message, true);
+        refreshFlashButtons();
+    }
+});
+
+flashDownloadButton.addEventListener("click", async () => {
+    flashDownloadButton.disabled = true;
+    flashDownload = [];
+    flashDownloadBytes = 0;
+
+    try {
+        await writeValue(flashRecordingUuid, Uint8Array.of(flashStates.downloading));
+    } catch (error) {
+        showStatus(error.message, true);
+        refreshFlashButtons();
+    }
 });
 
 windowSelect.addEventListener("change", () => {

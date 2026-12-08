@@ -1,10 +1,13 @@
-import { controlCsvValue, sensors } from "./sensors.js";
+import { controlCsvValue, packetHeaderBytes, sensors, unpackPacket } from "./sensors.js";
 
 // Sensors interleave, so rows arrive slightly out of order. Buffering twice the
 // flush size and sorting before every flush restores a monotonic time column,
 // as long as the disorder never exceeds one flush.
 const bufferedRows = 8192;
 const flushedRows = 4096;
+
+// The device compresses each 16 kB of records into one LZ4 block.
+const flashBlockBytes = 16384;
 
 export function createRecorder() {
     const metadataColumns = [
@@ -73,12 +76,12 @@ export function createRecorder() {
             return startedAt ? (Date.now() - startedAt) / 1000 : 0;
         },
 
-        start() {
+        start(startedAtMilliseconds = Date.now()) {
             chunks = [];
             buffer = [];
             rows = 0;
             startSeconds = null;
-            startedAt = Date.now();
+            startedAt = startedAtMilliseconds;
             recording = true;
         },
 
@@ -137,4 +140,212 @@ export function createRecorder() {
             URL.revokeObjectURL(link.href);
         },
     };
+}
+
+// Decodes one LZ4 block, as specified in lz4_Block_format.md of the LZ4
+// repository.
+function decompressLz4Block(input, capacity) {
+    const output = new Uint8Array(capacity);
+    let inputOffset = 0;
+    let outputOffset = 0;
+
+    function readLength(length) {
+        if (length !== 15) {
+            return length;
+        }
+
+        let byte = 255;
+
+        while (byte === 255) {
+            if (inputOffset >= input.length) {
+                throw new Error("An LZ4 block ends inside a length.");
+            }
+
+            byte = input[inputOffset++];
+            length += byte;
+        }
+
+        return length;
+    }
+
+    while (inputOffset < input.length) {
+        const token = input[inputOffset++];
+        const literalLength = readLength(token >> 4);
+
+        if (inputOffset + literalLength > input.length || outputOffset + literalLength > capacity) {
+            throw new Error("An LZ4 block has literals past its end.");
+        }
+
+        output.set(input.subarray(inputOffset, inputOffset + literalLength), outputOffset);
+        inputOffset += literalLength;
+        outputOffset += literalLength;
+
+        // The last sequence holds literals only
+        if (inputOffset === input.length) {
+            break;
+        }
+
+        if (inputOffset + 2 > input.length) {
+            throw new Error("An LZ4 block ends inside a match offset.");
+        }
+
+        const matchOffset = input[inputOffset] | (input[inputOffset + 1] << 8);
+
+        inputOffset += 2;
+
+        const matchLength = readLength(token & 15) + 4;
+
+        if (matchOffset === 0 || matchOffset > outputOffset || outputOffset + matchLength > capacity) {
+            throw new Error("An LZ4 block has a match outside its output.");
+        }
+
+        for (let index = 0; index < matchLength; index++) {
+            output[outputOffset] = output[outputOffset - matchOffset];
+            outputOffset++;
+        }
+    }
+
+    return output.slice(0, outputOffset);
+}
+
+// Builds a CSV recording from the flash contents, which are the recording
+// header and then LZ4 blocks of sensor records. Empty flash gives an empty
+// recording.
+export function createFlashRecording(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const recorder = createRecorder();
+
+    if (bytes.byteLength < 2 || view.getUint16(0, true) === 0xffff) {
+        recorder.start();
+        recorder.stop();
+
+        return { recorder, deviceName: null, firmwareVersion: null, startedAt: null };
+    }
+
+    const headerLength = view.getUint16(0, true);
+
+    if (headerLength > bytes.byteLength) {
+        throw new Error("The flash recording ends inside its header.");
+    }
+
+    const header = new DataView(bytes.buffer, bytes.byteOffset, headerLength);
+    const text = new TextDecoder();
+    const utcStartMicroseconds = header.getUint32(2, true) + header.getUint32(6, true) * 4294967296;
+    let offset = 18;
+
+    const deviceNameLength = header.getUint8(offset);
+    const deviceName = text.decode(bytes.subarray(offset + 1, offset + 1 + deviceNameLength));
+
+    offset += 1 + deviceNameLength;
+
+    const firmwareVersionLength = header.getUint8(offset);
+    const firmwareVersion = text.decode(
+        bytes.subarray(offset + 1, offset + 1 + firmwareVersionLength)
+    );
+
+    offset += 1 + firmwareVersionLength;
+
+    const sensorsById = new Map(
+        sensors.map(sensor => [Number.parseInt(sensor.dataUuid.slice(4, 6), 16), sensor])
+    );
+    const configs = new Map();
+    const sensorCount = header.getUint8(offset);
+
+    offset += 1;
+
+    for (let index = 0; index < sensorCount; index++) {
+        const sensor = sensorsById.get(header.getUint8(offset));
+
+        if (sensor) {
+            configs.set(sensor, bytes.slice(offset + 1, offset + 7));
+        }
+
+        offset += 7;
+    }
+
+    if (offset > headerLength) {
+        throw new Error("The flash recording header is longer than its stated length.");
+    }
+
+    const startedAt = utcStartMicroseconds === 0 ? Date.now() : utcStartMicroseconds / 1000;
+    const packetEnds = new Map();
+
+    recorder.start(startedAt);
+    offset = headerLength;
+
+    while (offset + 2 <= bytes.byteLength) {
+        const blockLength = view.getUint16(offset, true);
+
+        if (blockLength === 0xffff || offset + 2 + blockLength > bytes.byteLength) {
+            break;
+        }
+
+        const block = decompressLz4Block(
+            bytes.subarray(offset + 2, offset + 2 + blockLength),
+            flashBlockBytes
+        );
+        const records = new DataView(block.buffer);
+        let recordOffset = 0;
+
+        offset += 2 + blockLength;
+
+        while (recordOffset < block.byteLength) {
+            const sensorId = records.getUint8(recordOffset);
+            const sensor = sensorsById.get(sensorId);
+
+            if (!sensor) {
+                throw new Error(`The flash recording has a record from unknown sensor ${sensorId}.`);
+            }
+
+            const channelCount = sensor.channels.length;
+            const sampleCount = records.getUint8(recordOffset + 1);
+            const packetLength = packetHeaderBytes + sampleCount * channelCount * 4;
+
+            if (recordOffset + 2 + packetLength > block.byteLength) {
+                throw new Error("A flash recording record runs past its block.");
+            }
+
+            const packetView = new DataView(block.buffer, recordOffset + 2, packetLength);
+            const config = configs.get(sensor);
+
+            recordOffset += 2 + packetLength;
+
+            if (!config) {
+                continue;
+            }
+
+            const packet = unpackPacket(sensor, packetView, config, packetEnds.get(sensor) ?? null);
+
+            if (!packet) {
+                continue;
+            }
+
+            packetEnds.set(sensor, packet.endMicroseconds);
+
+            const values = new Array(channelCount);
+
+            for (let sample = 0; sample < packet.sampleCount; sample++) {
+                for (let channel = 0; channel < channelCount; channel++) {
+                    values[channel] = packetView.getFloat32(
+                        packetHeaderBytes + (sample * channelCount + channel) * 4,
+                        true
+                    );
+                }
+
+                recorder.add(
+                    sensor,
+                    (packet.startMicroseconds + sample * packet.intervalMicroseconds) / 1e6,
+                    values,
+                    config,
+                    sample === 0
+                        ? { deviceDropped: packet.reportedDropped, totalLost: packet.totalLost }
+                        : null
+                );
+            }
+        }
+    }
+
+    recorder.stop();
+
+    return { recorder, deviceName, firmwareVersion, startedAt };
 }
