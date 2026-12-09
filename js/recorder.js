@@ -37,14 +37,14 @@ export function createRecorder() {
         offset += width;
     }
 
-    const header = ["time_s", ...metadataColumns, ...columns].join(",");
+    const header = ["local_time", ...metadataColumns, ...columns].join(",");
 
     let chunks = [];
     let buffer = [];
     let rows = 0;
     let recording = false;
-    let startSeconds = null;
     let startedAt = null;
+    let utcOffsetMicroseconds = null;
 
     function flush(count) {
         if (count === 0) {
@@ -53,13 +53,18 @@ export function createRecorder() {
 
         buffer.sort((first, second) => first.time - second.time);
 
-        if (startSeconds === null) {
-            startSeconds = buffer[0].time;
-        }
+        chunks.push(buffer.slice(0, count).map(entry => {
+            const utcMicroseconds = Math.round(entry.time * 1e6) + utcOffsetMicroseconds;
+            const utc = new Date(Math.floor(utcMicroseconds / 1000));
+            const offsetMinutes = -utc.getTimezoneOffset();
+            const local = new Date(utc.getTime() + offsetMinutes * 60000).toISOString().slice(0, 19);
+            const fraction = String(((utcMicroseconds % 1e6) + 1e6) % 1e6).padStart(6, "0");
+            const sign = offsetMinutes < 0 ? "-" : "+";
+            const offsetHours = String(Math.floor(Math.abs(offsetMinutes) / 60)).padStart(2, "0");
+            const offsetRemainder = String(Math.abs(offsetMinutes) % 60).padStart(2, "0");
 
-        chunks.push(buffer.slice(0, count).map(entry =>
-            `${(entry.time - startSeconds).toFixed(6)},${entry.fields}`
-        ).join("\n") + "\n");
+            return `${local}.${fraction}${sign}${offsetHours}:${offsetRemainder},${entry.fields}`;
+        }).join("\n") + "\n");
         buffer = buffer.slice(count);
     }
 
@@ -76,12 +81,12 @@ export function createRecorder() {
             return startedAt ? (Date.now() - startedAt) / 1000 : 0;
         },
 
-        start(startedAtMilliseconds = Date.now()) {
+        start(startedAtMilliseconds = Date.now(), sampleToUtcMicroseconds = null) {
             chunks = [];
             buffer = [];
             rows = 0;
-            startSeconds = null;
             startedAt = startedAtMilliseconds;
+            utcOffsetMicroseconds = sampleToUtcMicroseconds;
             recording = true;
         },
 
@@ -93,6 +98,10 @@ export function createRecorder() {
         add(sensor, timeSeconds, values, config, loss) {
             if (!recording) {
                 return;
+            }
+
+            if (utcOffsetMicroseconds === null) {
+                utcOffsetMicroseconds = Date.now() * 1000 - Math.round(timeSeconds * 1e6);
             }
 
             const layout = layouts.get(sensor.key);
@@ -231,6 +240,7 @@ export function createFlashRecording(bytes) {
     const header = new DataView(bytes.buffer, bytes.byteOffset, headerLength);
     const text = new TextDecoder();
     const utcStartMicroseconds = header.getUint32(2, true) + header.getUint32(6, true) * 4294967296;
+    const deviceStartMicroseconds = header.getUint32(10, true) + header.getUint32(14, true) * 4294967296;
     let offset = 18;
 
     const deviceNameLength = header.getUint8(offset);
@@ -270,7 +280,7 @@ export function createFlashRecording(bytes) {
     const startedAt = utcStartMicroseconds === 0 ? Date.now() : utcStartMicroseconds / 1000;
     const packetEnds = new Map();
 
-    recorder.start(startedAt);
+    recorder.start(startedAt, utcStartMicroseconds - deviceStartMicroseconds);
     offset = headerLength;
 
     while (offset + 2 <= bytes.byteLength) {

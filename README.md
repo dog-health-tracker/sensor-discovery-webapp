@@ -76,10 +76,13 @@ sensor. **Stop and download** stops them and downloads the file. A disconnect
 also stops the recording and downloads the captured data. The browser keeps
 the enabled sensors, sensor settings and chart window across reloads.
 
-There is one row per sample. `time_s` counts from the earliest recorded sample
-and rows come out in time order. `sensor` identifies the source, while the wide
-sample columns carry ASCII names with the unit on the end and remain blank for
-other sensors.
+There is one row per sample, in time order. `local_time` is the sample's time
+in the browser's time zone, with microseconds and the UTC offset. A recording
+from flash takes it from the clock the web app sets on the device at connect.
+A live recording takes it from when the first sample arrives, so it can be off
+by the link delay. Both keep the exact spacing between samples. `sensor`
+identifies the source, while the wide sample columns carry ASCII names with the
+unit on the end and remain blank for other sensors.
 
 `rate_Hz` and the sensor-specific setting columns contain the applied settings,
 not merely the selections requested by the browser. They are repeated on every
@@ -90,8 +93,8 @@ either column therefore does not count a multi-sample packet more than once.
 `total_lost_before` includes additional loss inferred from timestamp gaps.
 
 ```csv
-time_s,sensor,rate_Hz,device_dropped_before,total_lost_before,motion_accel_x_g,…,motion_accel_range_g,…,ecg_mV,…
-0.000000,motion,240,0,0,0.0317,…,8,…,,…
-0.004167,motion,240,,,0.0309,…,8,…,,…
-0.005000,ecg,256,0,0,,…,,…,0.0878,…
+local_time,sensor,rate_Hz,device_dropped_before,total_lost_before,motion_accel_x_g,…,motion_accel_range_g,…,ecg_mV,…
+2026-12-09T14:03:22.000000+01:00,motion,240,0,0,0.0317,…,8,…,,…
+2026-12-09T14:03:22.004167+01:00,motion,240,,,0.0309,…,8,…,,…
+2026-12-09T14:03:22.005000+01:00,ecg,256,0,0,,…,,…,0.0878,…
 ```
